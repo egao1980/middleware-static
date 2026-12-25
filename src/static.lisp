@@ -221,10 +221,6 @@
 
 (in-package #:middleware-static)
 
-(defun %contract-pending (what)
-  "The contract's stub: WHAT is the solver's work (0.1.0 contract)."
-  (error "middleware-static 0.1.0 contract: ~A is not implemented" what))
-
 ;;; Conditions
 
 (define-condition static-option-error (type-error)
@@ -285,16 +281,31 @@ then not served (file header, rule 6).")
   (:documentation "Static files mixin for Clack requests (file header)."))
 
 (defmethod initialize-instance :after ((handler static-files-handler) &key)
-  ;; Solver: check and normalise every option (file header), STORE-VALUE restart.
-  (%contract-pending "the option checks of STATIC-FILES-HANDLER"))
+  (loop for (option slot check) in *option-checks*
+        for value = (and (slot-boundp handler slot) (slot-value handler slot))
+        do (setf (slot-value handler slot) (checked-option option value check))))
+
+(defun nothing-served (env)
+  "The terminal of STATIC-FILES-APP without an APP."
+  (if (member (getf env :request-method) '(:get :head))
+      (text-response 404 "Not Found")
+      (text-response 405 "Method Not Allowed" :allow "GET, HEAD")))
 
 (defun static-files-app (root &key app (prefix "/") (index '("index.html")) hidden policy
                                 (cache-control "no-cache") (etag :content)
                                 (chunk-size 65536))
   "A Clack app serving the directory ROOT under PREFIX, in front of APP or of a
 404 / 405 terminal (file header)."
-  (declare (ignore root app prefix index hidden policy cache-control etag chunk-size))
-  (%contract-pending 'static-files-app))
+  (clack-app (make-handler '(static-files-handler clack-handler)
+                           :app (or app #'nothing-served)
+                           :static-root root
+                           :static-prefix prefix
+                           :static-index index
+                           :static-hidden hidden
+                           :static-policy policy
+                           :static-cache-control cache-control
+                           :static-etag etag
+                           :static-chunk-size chunk-size)))
 
 ;;; The protocol
 
@@ -311,29 +322,159 @@ the default is mime-protocol's GUESS-TYPE (file header)."))
   (:documentation "The layered policy-protocol policy deciding whether a name may be served:
 the options' layer, then :STATIC-POLICY (file header, rule 4)."))
 
+(defun redirect-response (target segments)
+  "The 308 to the directory form of the path TARGET, whose decoded REST is
+SEGMENTS (rule 7)."
+  (list 308
+        (list :location
+              (format nil "/~{~A/~}~@[?~A~]"
+                      (mapcar #'encoding-protocol:percent-encode
+                              (append (target-prefix target) segments))
+                      (target-query target)))
+        (empty-body)))
+
+(defun file-response (handler env name stat)
+  "Rule 8 for the file NAME with the FILE-STAT STAT. NIL when the file is gone
+since, :ESCAPE when a link out of the root has taken its place."
+  (flet ((reading (function &rest arguments)
+           (handler-case (apply function arguments)
+             (cl-stack-pathlib:path-not-found () (return-from file-response nil))
+             (cl-stack-pathlib:path-escape () (return-from file-response :escape))))
+         (cache-control ()
+           (let ((value (static-files-handler-cache-control handler)))
+             (if (functionp value) (funcall value name) value))))
+    (let* ((root (static-files-handler-root handler))
+           (chunk-size (static-files-handler-chunk-size handler))
+           (method (getf env :request-method))
+           (size (cl-stack-pathlib:file-stat-size stat))
+           (file (make-representation
+                  :size size :mtime (stat-mtime stat)
+                  :etag (reading #'file-etag (static-files-handler-etag handler) stat))))
+      (multiple-value-bind (status start end)
+          (negotiate file method (getf env :headers))
+        (case status
+          (304 (list 304 (file-headers 304 file nil nil nil (cache-control))
+                     (empty-body)))
+          (416 (text-response 416 "Range Not Satisfiable"
+                              :content-range (format nil "bytes */~D" size)))
+          (t
+           (let* ((length (if (eq method :head) 0 (- end start)))
+                  (first (if (zerop length)
+                             (empty-body)
+                             (reading #'first-octets root name start
+                                      (min length chunk-size)))))
+             (when first
+               (let ((headers (file-headers status file start end
+                                            (static-files-content-type handler name)
+                                            (cache-control))))
+                 (if (<= length chunk-size)
+                     (list status headers first)
+                     (streamed-response status headers first root name start end)))))))))))
+
+(defun answer-segments (handler request target segments)
+  "Rules 5, 7 and 8 for the decoded REST SEGMENTS, which the policy permits. → a
+response, NIL (not served), or :ESCAPE or :ALIAS (refused)."
+  (multiple-value-bind (what name stat)
+      (reach (static-files-handler-root handler) segments
+             (static-files-handler-index handler)
+             (lambda (name) (nth-value 1 (name-decision handler request name))))
+    (ecase what
+      (:file (file-response handler (clack-request-env request) name stat))
+      (:redirect (redirect-response target segments))
+      ((:escape :alias) what)
+      (:missing nil))))
+
 (defmethod static-files-answer ((handler static-files-handler) (request clack-request))
-  (%contract-pending 'static-files-answer))
+  (let ((target (handler-target handler request)))
+    (when target
+      (multiple-value-bind (decision segments) (decide handler request target)
+        (let ((answer (if (static-decision-allowed-p decision)
+                          (answer-segments handler request target segments)
+                          (static-decision-refusal decision))))
+          (cond ((keywordp answer)      ; the reason of a refusal (rule 6)
+                 (signal 'static-request-refused
+                         :request request :path (target-raw-path target)
+                         :reason answer :decision decision)
+                 nil)
+                (t answer)))))))
 
 (defmethod static-files-content-type ((handler static-files-handler) name)
-  (declare (ignore name))
-  (%contract-pending 'static-files-content-type))
+  (multiple-value-bind (type encoding) (mime-protocol:guess-type name)
+    (let ((type (cond (encoding (mime-protocol:lookup-mime name))
+                      (type)
+                      (t "application/octet-stream"))))
+      (if (or (eql 5 (mismatch "text/" type))
+              (member type '("application/json" "application/xml" "image/svg+xml")
+                      :test #'string=))
+          (concatenate 'string type "; charset=utf-8")
+          type))))
+
+(defparameter *hidden-names-refused*
+  (policy-protocol:make-policy :name "static-files options"
+                               :default '(permit :id "served")
+                               :rules '((forbid :id "hidden" :when (hidden))))
+  "The options' layer of rule 4.")
+
+(defparameter *hidden-names-served*
+  (policy-protocol:make-policy :name "static-files options"
+                               :default '(permit :id "served"))
+  "The options' layer of rule 4 with :STATIC-HIDDEN.")
 
 (defmethod static-files-policy ((handler static-files-handler) request)
   (declare (ignore request))
-  (%contract-pending 'static-files-policy))
+  (let ((options (if (static-files-handler-hidden handler)
+                     *hidden-names-served*
+                     *hidden-names-refused*))
+        (inner (static-files-handler-policy handler)))
+    (if inner
+        (policy-protocol:make-layered-policy options inner)
+        (policy-protocol:make-layered-policy options))))
+
+(defun handler-target (handler request)
+  "The TARGET of REQUEST under HANDLER's prefix, or NIL (rules 1 and 2)."
+  (request-target (clack-request-env request)
+                  (prefix-segments (static-files-handler-prefix handler))))
+
+(defun name-decision (handler request name)
+  "The policy's DECISION on serving NAME, and as second value whether it permits."
+  (let ((decision (policy-protocol:evaluate-policy
+                   (static-files-policy handler request)
+                   (policy-protocol:make-policy-request
+                    :action "serve" :resources (list name)
+                    :context (if (hidden-name-p name) '((hidden)) '())))))
+    (values decision (eq :permit (policy-protocol:decision-effect decision)))))
+
+(defun decide (handler request target)
+  "Rules 3 and 4 on TARGET. → (values STATIC-DECISION decoded-rest)."
+  (multiple-value-bind (segments fault) (decode-rest (target-rest target))
+    (if fault
+        (make-instance 'static-decision :refusal fault)
+        (let ((name (join-segments segments)))
+          (multiple-value-bind (decision permitted-p)
+              (name-decision handler request name)
+            (values (make-instance 'static-decision
+                                   :name name :allowed-p permitted-p
+                                   :refusal (if permitted-p nil :policy)
+                                   :policy-decision decision)
+                    segments))))))
 
 (defun static-files-decision (handler request)
   "→ a STATIC-DECISION for REQUEST, or NIL when it is not a GET / HEAD under the
 prefix. No filesystem call (file header)."
-  (declare (ignore handler request))
-  (%contract-pending 'static-files-decision))
+  (let ((target (handler-target handler request)))
+    (and target (values (decide handler request target)))))
 
 (defun explain-static-files (handler request &optional stream)
   "The explanation of (STATIC-FILES-DECISION handler request) as text, or NIL
 (file header)."
-  (declare (ignore handler request stream))
-  (%contract-pending 'explain-static-files))
+  (let ((decision (static-files-decision handler request)))
+    (when decision
+      (if (static-decision-policy-decision decision)
+          (policy-protocol:policy-explain (static-decision-policy-decision decision)
+                                          stream)
+          (format stream "Refused before the policy, by the path's syntax: ~(~A~).~%"
+                  (static-decision-refusal decision))))))
 
 (defmethod handle :around ((handler static-files-handler) (request clack-request))
   "The static answer, else the inner layers (file header)."
-  (%contract-pending "HANDLE on STATIC-FILES-HANDLER"))
+  (or (static-files-answer handler request) (call-next-method)))

@@ -15,6 +15,10 @@
   :pathname "src"
   :serial t
   :components ((:file "package")
+               (:file "syntax")
+               (:file "options")
+               (:file "resolve")
+               (:file "response")
                (:file "static"))
   :in-order-to ((test-op (test-op "middleware-static/tests"))))
 
