@@ -1,7 +1,7 @@
 ---
 system: middleware-static
 test-system: middleware-static/tests
-brief: ../lane-cl-stack-static-files-9b2c/docs/capabilities/middleware.md
+brief: ../cl-stack/docs/capabilities/middleware.md
 ---
 
 # Static files (`static-files-handler`, `static-files-app`): middleware-static 0.1.0
