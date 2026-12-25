@@ -8,9 +8,11 @@
 ;;;;   :STATIC-ROOT — required. The directory served: a cl-stack-pathlib PATH
 ;;;;     (any filesystem: local, memory, zip), a pathname, or a string given
 ;;;;     to CL-STACK-PATHLIB:ENSURE-PATH (a file name, or a URI of a
-;;;;     registered scheme such as zip://). The reader returns a PATH. Whether
-;;;;     the directory exists is not checked at MAKE-INSTANCE: a root that is
-;;;;     missing serves nothing.
+;;;;     registered scheme such as zip://; one that pathlib makes no path of is
+;;;;     a value of the wrong type). The reader returns an absolute PATH: a
+;;;;     relative root is taken against the working directory once, at
+;;;;     MAKE-INSTANCE. Whether the directory exists is not checked there: a
+;;;;     root that is missing serves nothing.
 ;;;;   :STATIC-PREFIX — "/". The URL prefix: a string that starts with "/",
 ;;;;     whose segments are non-empty and hold none of / \\ ? # % nor a control
 ;;;;     character, and are not "." or "..". One trailing "/" is dropped
@@ -24,10 +26,12 @@
 ;;;;     LAYERED-POLICY or a symbol naming one), inner to the options' own
 ;;;;     layer: it can only tighten.
 ;;;;   :STATIC-CACHE-CONTROL — "no-cache". The Cache-Control value: a string
-;;;;     (no CR, LF or NUL), NIL (no header), or a function of the served
-;;;;     file's NAME (root-relative, "/" separators, e.g. "assets/app.js")
-;;;;     that returns a string or NIL. A per-path rule is the caller's
-;;;;     function, not a table here.
+;;;;     (visible ASCII characters and spaces only), NIL (no header), or a
+;;;;     function of the served file's NAME (root-relative, "/" separators, e.g.
+;;;;     "assets/app.js") that returns such a string or NIL. What it returns is
+;;;;     checked on each use: anything else signals STATIC-OPTION-ERROR with the
+;;;;     restart USE-VALUE (for this request; checked again). A per-path rule is
+;;;;     the caller's function, not a table here.
 ;;;;   :STATIC-ETAG — :CONTENT. :CONTENT: a strong ETag, the lowercase hex
 ;;;;     SHA-256 of the file's octets in double quotes (pathlib's content
 ;;;;     hash; canvas-protocol's asset ETag). :STAT: a weak one,
@@ -35,8 +39,10 @@
 ;;;;     read of the file). NIL: no ETag.
 ;;;;   :STATIC-CHUNK-SIZE — 65536. A positive integer: the largest octet
 ;;;;     vector a response body holds (see BODY).
-;;;;   A value of the wrong type signals STATIC-OPTION-ERROR at MAKE-INSTANCE,
-;;;;   with the restart STORE-VALUE (the new value is checked again).
+;;;;   A value of the wrong type (a circular or dotted list too) signals
+;;;;   STATIC-OPTION-ERROR at MAKE-INSTANCE, with the restart STORE-VALUE (the
+;;;;   new value is checked again). REINITIALIZE-INSTANCE checks the options it is
+;;;;   given in the same way; one that is refused leaves the handler as it was.
 ;;;;
 ;;;; (STATIC-FILES-APP root &key app prefix index hidden policy cache-control
 ;;;;   etag chunk-size) → a Clack app: the mixin in front of APP (a Clack app)
@@ -119,7 +125,10 @@
 ;;;;    - a directory, no trailing "/" → when it has such an index file: 308,
 ;;;;      :location the path (prefix included) with "/" appended, built from
 ;;;;      the decoded segments, each percent-encoded again, then "?" and the
-;;;;      query when there is one; that header alone. It starts with exactly
+;;;;      query when there is one; that header alone. The query is copied as it
+;;;;      stands, so it must be a query of RFC 3986 3.4 (letters, digits,
+;;;;      -._~!$&'()*+,;=:@/? and %XX); with any other character there is no
+;;;;      redirect: not served, nothing signalled. :location starts with exactly
 ;;;;      one "/" (rule 3 leaves no "//" and no "\\"). Without an index
 ;;;;      file: not served. The root is a directory form under either
 ;;;;      spelling of prefix "/"; under "/static" the path "/static" is the
@@ -182,7 +191,23 @@
 ;;;;    nothing of the request, :content-type "text/plain; charset=utf-8".
 ;;;;    The first octets are read before the head is given, so a file that
 ;;;;    vanished after its stat is "not served" (PATH-NOT-FOUND there is not
-;;;;    an error); octets that fail later end the response short.
+;;;;    an error). Once the head is out, a file that ends before
+;;;;    :content-length octets are sent is an error of the streaming function,
+;;;;    as any failure to read is: the server must close the connection, never
+;;;;    answer another request on it.
+;;;;    ONE VIEW. The validators and the body are of the same file:
+;;;;    - a file of at most chunk-size octets is read once, whole, when its
+;;;;      octets or its :CONTENT ETag are needed; that ETag is the hash of the
+;;;;      octets read, and the body is taken from them. Another number of octets
+;;;;      than the stat's: the file changed;
+;;;;    - a larger file whose :CONTENT ETag is needed is hashed by a read of its
+;;;;      own, then the first octets are read, then it is stat'ed again: another
+;;;;      size or modification time (whole seconds): the file changed;
+;;;;    - a file that changed is answered once more from a fresh stat; one that
+;;;;      changes again is not served.
+;;;;    The ETag is needed when it is sent (200, 206, 304) or compared (an
+;;;;    entity-tag in If-None-Match or If-Range). So a 416 is decided from the
+;;;;    stat alone, and reads nothing, unless the request holds such a tag.
 ;;;;
 ;;;; (STATIC-FILES-CONTENT-TYPE handler name) → the Content-Type of the file
 ;;;;   NAME. Default method: (MIME-PROTOCOL:GUESS-TYPE name) → type, encoding.
@@ -206,12 +231,16 @@
 ;;;; Conditions:
 ;;;;   STATIC-OPTION-ERROR (a TYPE-ERROR): -OPTION is the initarg
 ;;;;     (:STATIC-PREFIX …), the datum the value given; the report names the
-;;;;     option; restart STORE-VALUE at MAKE-INSTANCE and in STATIC-FILES-APP.
+;;;;     option; restart STORE-VALUE at MAKE-INSTANCE, REINITIALIZE-INSTANCE and
+;;;;     in STATIC-FILES-APP, USE-VALUE for what a :STATIC-CACHE-CONTROL
+;;;;     function returned.
 ;;;;   STATIC-REQUEST-REFUSED (a CONDITION, not an ERROR): -REQUEST, -PATH (the
 ;;;;     raw path of rule 2), -REASON (:MALFORMED :TRAVERSAL :POLICY :ESCAPE
 ;;;;     :ALIAS), -DECISION (the STATIC-DECISION).
 ;;;;   policy-protocol, logic-protocol and pathlib conditions pass through
-;;;;   unwrapped.
+;;;;   unwrapped, except pathlib's PATH-ERROR for a :STATIC-ROOT string that it
+;;;;   makes no path of: that is a STATIC-OPTION-ERROR (a TYPE-ERROR has no place
+;;;;   for the cause).
 ;;;;
 ;;;; Not in 0.1.0: directory listings; a fallback file for unknown paths
 ;;;; (single-page apps: give :APP an app that answers them); precompressed
@@ -228,10 +257,11 @@
            :documentation "The initarg whose value is wrong, e.g. :STATIC-PREFIX."))
   (:documentation "A STATIC-FILES-HANDLER option of the wrong type (file header).")
   (:report (lambda (condition stream)
-             (format stream "The value ~S of ~S is not of type ~S."
-                     (type-error-datum condition)
-                     (static-option-error-option condition)
-                     (type-error-expected-type condition)))))
+             (let ((*print-circle* t))    ; the value may be a circular list
+               (format stream "The value ~S of ~S is not of type ~S."
+                       (type-error-datum condition)
+                       (static-option-error-option condition)
+                       (type-error-expected-type condition))))))
 
 (define-condition static-request-refused (condition)
   ((request :initarg :request :reader static-request-refused-request)
@@ -285,6 +315,11 @@ then not served (file header, rule 6).")
         for value = (and (slot-boundp handler slot) (slot-value handler slot))
         do (setf (slot-value handler slot) (checked-option option value check))))
 
+(defmethod reinitialize-instance :around ((handler static-files-handler)
+                                          &rest initargs)
+  ;; around, so that a refused option leaves the handler as it was
+  (apply #'call-next-method handler (checked-initargs initargs)))
+
 (defun nothing-served (env)
   "The terminal of STATIC-FILES-APP without an APP."
   (if (member (getf env :request-method) '(:get :head))
@@ -324,52 +359,89 @@ the options' layer, then :STATIC-POLICY (file header, rule 4)."))
 
 (defun redirect-response (target segments)
   "The 308 to the directory form of the path TARGET, whose decoded REST is
-SEGMENTS (rule 7)."
-  (list 308
-        (list :location
-              (format nil "/~{~A/~}~@[?~A~]"
-                      (mapcar #'encoding-protocol:percent-encode
-                              (append (target-prefix target) segments))
-                      (target-query target)))
-        (empty-body)))
+SEGMENTS (rule 7). NIL when its query is not one that a URI can carry."
+  (let ((query (target-query target)))
+    (when (or (null query) (uri-query-p query))
+      (list 308
+            (list :location
+                  (format nil "/~{~A/~}~@[?~A~]"
+                          (mapcar #'encoding-protocol:percent-encode
+                                  (append (target-prefix target) segments))
+                          query))
+            (empty-body)))))
+
+(defun cache-control-value (handler name)
+  "The Cache-Control value for the file NAME, or NIL."
+  (let ((value (static-files-handler-cache-control handler)))
+    (if (functionp value)
+        (checked-cache-control (funcall value name))
+        value)))
+
+(defun view-response (handler env name stat)
+  "Rule 8 for the file NAME as its FILE-STAT STAT shows it. → a response, NIL when
+the file is gone since, :ESCAPE when a link out of the root has taken its place,
+or :CHANGED when it is no longer the file of STAT."
+  (let* ((root (static-files-handler-root handler))
+         (chunk-size (static-files-handler-chunk-size handler))
+         (mode (static-files-handler-etag handler))
+         (method (getf env :request-method))
+         (size (cl-stack-pathlib:file-stat-size stat))
+         (small-p (<= size chunk-size))
+         (octets nil)                   ; all of a small file, once read
+         (hashed-p nil))                ; a larger file was hashed by a read of its own
+    (labels ((reading (function &rest arguments)
+               (let ((result (handler-case (apply function arguments)
+                               (cl-stack-pathlib:path-not-found () nil)
+                               (cl-stack-pathlib:path-escape () :escape))))
+                 (if (member result '(nil :escape :changed))
+                     (return-from view-response result)
+                     result)))
+             (whole ()
+               (or octets (setf octets (reading #'whole-file root name size))))
+             (hash ()
+               (cond (small-p (cl-stack-pathlib:octets-hash (whole)))
+                     (t (setf hashed-p t)
+                        (reading #'cl-stack-pathlib:file-stat-hash stat))))
+             (first-octets (start end)
+               (cond ((= start end) (empty-body))
+                     ((not small-p)
+                      (reading #'octets-at root name start (min (- end start) chunk-size)))
+                     ((= size (- end start)) (whole))
+                     (t (subseq (whole) start end)))))
+      (let ((file (make-representation
+                   :size size :mtime (stat-mtime stat)
+                   :etag (ecase mode
+                           ((nil) nil)
+                           (:stat (stat-etag stat))
+                           (:content (lambda () (content-etag (hash))))))))
+        (multiple-value-bind (status start end)
+            (negotiate file method (getf env :headers))
+          (cond ((= status 416)
+                 (text-response 416 "Range Not Satisfiable"
+                                :content-range (format nil "bytes */~D" size)))
+                (t
+                 (validator file)                 ; the hash, before the check below
+                 (let* ((body-p (and (/= status 304) (not (eq method :head))))
+                        (first (if body-p (first-octets start end) (empty-body))))
+                   (when hashed-p (reading #'recheck root name stat))
+                   (let ((headers (file-headers
+                                   status file start end
+                                   (and (/= status 304) (static-files-content-type handler name))
+                                   (cache-control-value handler name))))
+                     (if (and body-p (> (- end start) chunk-size))
+                         (streamed-response status headers first root name start end)
+                         (list status headers first)))))))))))
 
 (defun file-response (handler env name stat)
-  "Rule 8 for the file NAME with the FILE-STAT STAT. NIL when the file is gone
-since, :ESCAPE when a link out of the root has taken its place."
-  (flet ((reading (function &rest arguments)
-           (handler-case (apply function arguments)
-             (cl-stack-pathlib:path-not-found () (return-from file-response nil))
-             (cl-stack-pathlib:path-escape () (return-from file-response :escape))))
-         (cache-control ()
-           (let ((value (static-files-handler-cache-control handler)))
-             (if (functionp value) (funcall value name) value))))
-    (let* ((root (static-files-handler-root handler))
-           (chunk-size (static-files-handler-chunk-size handler))
-           (method (getf env :request-method))
-           (size (cl-stack-pathlib:file-stat-size stat))
-           (file (make-representation
-                  :size size :mtime (stat-mtime stat)
-                  :etag (reading #'file-etag (static-files-handler-etag handler) stat))))
-      (multiple-value-bind (status start end)
-          (negotiate file method (getf env :headers))
-        (case status
-          (304 (list 304 (file-headers 304 file nil nil nil (cache-control))
-                     (empty-body)))
-          (416 (text-response 416 "Range Not Satisfiable"
-                              :content-range (format nil "bytes */~D" size)))
-          (t
-           (let* ((length (if (eq method :head) 0 (- end start)))
-                  (first (if (zerop length)
-                             (empty-body)
-                             (reading #'first-octets root name start
-                                      (min length chunk-size)))))
-             (when first
-               (let ((headers (file-headers status file start end
-                                            (static-files-content-type handler name)
-                                            (cache-control))))
-                 (if (<= length chunk-size)
-                     (list status headers first)
-                     (streamed-response status headers first root name start end)))))))))))
+  "VIEW-RESPONSE; for a file that changed under it, once more from a fresh stat. A
+file that changes again is not served (NIL)."
+  (let ((answer (view-response handler env name stat)))
+    (when (eq answer :changed)
+      (let ((stat (fresh-stat (static-files-handler-root handler) name)))
+        (setf answer (if (typep stat 'cl-stack-pathlib:file-stat)
+                         (view-response handler env name stat)
+                         stat))))
+    (if (eq answer :changed) nil answer)))
 
 (defun answer-segments (handler request target segments)
   "Rules 5, 7 and 8 for the decoded REST SEGMENTS, which the policy permits. → a

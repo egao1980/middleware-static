@@ -17,6 +17,11 @@
 (defun control-char-p (char)
   (or (< (char-code char) 32) (= (char-code char) 127)))
 
+(defun header-text-p (object)
+  "True when OBJECT is a string of visible ASCII characters and spaces."
+  (and (stringp object)
+       (every (lambda (char) (<= 32 (char-code char) 126)) object)))
+
 (defun decode-segment (raw)
   "RAW percent-decoded once, or NIL when it does not decode."
   (handler-case (encoding-protocol:percent-decode raw)
@@ -80,3 +85,15 @@ reason) for the first segment that is refused."
   (some (lambda (segment)
           (and (plusp (length segment)) (char= #\. (char segment 0))))
         (split-segments name)))
+
+(defun uri-query-p (string)
+  "True when STRING is a query of RFC 3986 3.4 as it stands: pchar, \"/\" and \"?\"."
+  (flet ((hex-digit-p (index)
+           (and (< index (length string))
+                (find (char string index) "0123456789ABCDEFabcdef"))))
+    (loop for char across string
+          for index from 0
+          always (cond ((char= char #\%)
+                        (and (hex-digit-p (+ index 1)) (hex-digit-p (+ index 2))))
+                       ((alphanumericp char) (< (char-code char) 128))
+                       (t (find char "-._~!$&'()*+,;=:@/?"))))))

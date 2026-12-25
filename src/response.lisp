@@ -21,24 +21,32 @@
 (defstruct representation
   "What the conditions of a request are held against. MTIME is in Unix seconds,
 or NIL when the filesystem does not keep one: then there is no Last-Modified and
-no :STAT ETag."
+no :STAT ETag. ETAG is a string, NIL, or a function that gives the string: see
+VALIDATOR."
   size mtime etag)
 
 (defun stat-mtime (stat)
   (let ((mtime (cl-stack-pathlib:file-stat-mtime stat)))
     (and mtime (- mtime +unix-epoch+))))
 
-(defun file-etag (mode stat)
-  "The ETag of STAT's file per :STATIC-ETAG MODE, or NIL. :CONTENT reads the
-file."
-  (ecase mode
-    ((nil) nil)
-    (:stat (let ((mtime (stat-mtime stat)))
-             (and mtime
-                  (format nil "W/\"~(~X-~X~)\"" mtime
-                          (cl-stack-pathlib:file-stat-size stat)))))
-    (:content (let ((hash (cl-stack-pathlib:file-stat-hash stat)))
-                (format nil "\"~A\"" (subseq hash (1+ (position #\: hash))))))))
+(defun stat-etag (stat)
+  "The weak ETag of :STATIC-ETAG :STAT, or NIL."
+  (let ((mtime (stat-mtime stat)))
+    (and mtime
+         (format nil "W/\"~(~X-~X~)\"" mtime
+                 (cl-stack-pathlib:file-stat-size stat)))))
+
+(defun content-etag (hash)
+  "The strong ETag of pathlib's content hash HASH (\"sha256:<hex>\")."
+  (format nil "\"~A\"" (subseq hash (1+ (position #\: hash)))))
+
+(defun validator (representation)
+  "The ETag of REPRESENTATION, or NIL. One that takes a read of the file is
+computed on the first call: only when it is compared or sent."
+  (let ((etag (representation-etag representation)))
+    (if (functionp etag)
+        (setf (representation-etag representation) (funcall etag))
+        etag)))
 
 (defun last-modified (representation)
   (let ((mtime (representation-mtime representation)))
@@ -77,12 +85,14 @@ ends where the syntax does."
   "ETAG without its W/."
   (subseq etag (position #\" etag)))
 
-(defun if-none-match-p (value etag)
-  "True when the If-None-Match VALUE holds ETAG (or NIL), by weak comparison."
+(defun if-none-match-p (value representation)
+  "True when the If-None-Match VALUE holds the file's ETag, by weak comparison."
   (or (string= "*" (trim-ows value))
-      (and etag
-           (member (opaque-tag etag) (entity-tags value) :test #'string=)
-           t)))
+      (let* ((tags (entity-tags value))
+             (etag (and tags (validator representation))))
+        (and etag
+             (member (opaque-tag etag) tags :test #'string=)
+             t))))
 
 (defun not-modified-since-p (value mtime)
   "True when VALUE is an IMF-fixdate not before MTIME."
@@ -94,9 +104,9 @@ ends where the syntax does."
 (defun if-range-p (value representation)
   "True when the If-Range VALUE is the file's validator: its strong ETag or
 exactly its Last-Modified."
-  (let ((value (trim-ows value))
-        (etag (representation-etag representation)))
-    (or (and etag (char= #\" (char etag 0)) (string= value etag))
+  (let ((value (trim-ows value)))
+    (if (and (plusp (length value)) (char= #\" (char value 0)))
+        (equal value (validator representation)) ; a weak one starts with W
         (equal value (last-modified representation)))))
 
 ;;; Range
@@ -141,7 +151,7 @@ or 206."
           (if-range (header "if-range"))
           (range (header "range")))
       (cond ((if if-none-match
-                 (if-none-match-p if-none-match (representation-etag representation))
+                 (if-none-match-p if-none-match representation)
                  (and if-modified-since
                       (not-modified-since-p if-modified-since
                                             (representation-mtime representation))))
@@ -168,7 +178,7 @@ that is NIL has no header."
                      :content-range (and (= status 206)
                                          (format nil "bytes ~D-~D/~D" start (1- end)
                                                  (representation-size representation)))
-                     :etag (representation-etag representation)
+                     :etag (validator representation)
                      :last-modified (last-modified representation)
                      :accept-ranges (and body-p "bytes")
                      :cache-control cache-control
@@ -201,18 +211,55 @@ The stream is closed on the way out."
     (skip-octets stream start)
     (funcall function stream)))
 
-(defun first-octets (root name start count)
-  "COUNT octets of the file NAME from START, or NIL when it has become shorter
-since its stat: then it is not the file the headers describe."
+(defun octets-at (root name start count)
+  "COUNT octets of the file NAME from START, or :CHANGED when it has become
+shorter since its stat: then it is not the file the headers describe."
   (let ((octets (call-with-octets (lambda (stream) (read-octets stream count))
                                   root name start)))
-    (and (= count (length octets)) octets)))
+    (if (= count (length octets)) octets :changed)))
+
+(defun whole-file (root name size)
+  "The octets of the file NAME, or :CHANGED when they are no longer SIZE octets
+(one more is asked for, so a longer file shows)."
+  (let ((octets (call-with-octets (lambda (stream) (read-octets stream (1+ size)))
+                                  root name 0)))
+    (if (= size (length octets)) octets :changed)))
+
+(defun fresh-stat (root name)
+  "The FILE-STAT of the file NAME as it is now, NIL when it is gone, or :ESCAPE
+when a link out of the root has taken its place."
+  (handler-case
+      (let ((stat (cl-stack-pathlib:stat-beneath root name)))
+        (and (eq :file (cl-stack-pathlib:file-stat-kind stat)) stat))
+    (cl-stack-pathlib:path-not-found () nil)
+    (cl-stack-pathlib:path-escape () :escape)))
+
+(defun recheck (root name stat)
+  "T while the file NAME has the size and the modification time of STAT, else
+:CHANGED, or what FRESH-STAT gives for a file that is gone."
+  (let ((now (fresh-stat root name)))
+    (cond ((not (typep now 'cl-stack-pathlib:file-stat)) now)
+          ((and (= (cl-stack-pathlib:file-stat-size stat)
+                   (cl-stack-pathlib:file-stat-size now))
+                (eql (cl-stack-pathlib:file-stat-mtime stat)
+                     (cl-stack-pathlib:file-stat-mtime now)))
+           t)
+          (t :changed))))
+
+(define-condition file-cut-short (error)
+  ((missing :initarg :missing :reader file-cut-short-missing))
+  (:documentation "A file became shorter while it was streamed. The head with its
+Content-Length is out, so only a closed connection tells the client.")
+  (:report (lambda (condition stream)
+             (format stream "The file ended ~D octet~:P before the Content-Length sent for it."
+                     (file-cut-short-missing condition)))))
 
 (defun streamed-response (status headers first root name start end)
   "The Clack streaming response with the octets [START, END) of the file NAME, of
 which FIRST is the first chunk, already read. The file is opened again when the
 server asks for the body, so a response that is never sent holds no stream. The
-writer is closed whatever happens; an error on the way still reaches the server."
+writer is closed whatever happens; an error on the way still reaches the server,
+and a file that ends before END is one (FILE-CUT-SHORT)."
   (lambda (responder)
     (let ((writer (funcall responder (list status headers)))
           (size (length first)))
@@ -224,7 +271,8 @@ writer is closed whatever happens; an error on the way still reaches the server.
                 (loop with left = (- end start size)
                       while (plusp left)
                       do (let ((octets (read-octets stream (min left size))))
-                           (when (zerop (length octets)) (return))
+                           (when (zerop (length octets))
+                             (error 'file-cut-short :missing left))
                            (funcall writer octets)
                            (decf left (length octets)))))
               root name (+ start size)))
