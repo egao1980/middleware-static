@@ -7,3 +7,5 @@ cl-repo.lock
 *.wx64fsl
 .DS_Store
 __pycache__/
+.team-solve/*
+!.team-solve/task.md
