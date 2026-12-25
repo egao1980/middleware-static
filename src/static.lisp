@@ -1,4 +1,4 @@
-;;;; middleware-static 0.1.0: a URL prefix served from a cl-stack-pathlib
+;;;; middleware-static 0.2.0: a URL prefix served from a cl-stack-pathlib
 ;;;; directory, as a middleware-protocol mixin and as a plain Clack app
 ;;;; (middleware-protocol#6). Brief: cl-stack docs/capabilities/middleware.md,
 ;;;; "Static files". This header is the specification.
@@ -99,17 +99,24 @@
 ;;;;    (STAT-BENEATH, ITERDIR-BENEATH, OPEN-BENEATH or READ-RANGE on what they
 ;;;;    resolved), so no ".." and no link leaves the root:
 ;;;;    - PATH-ESCAPE (a link out of the root; on Windows any link or
-;;;;      junction): reason :ESCAPE;
 ;;;;    - every segment must be the directory entry's own name, character for
 ;;;;      character. A name the filesystem reaches under another spelling
-;;;;      (another case, an 8.3 short name, a device name): reason :ALIAS;
+;;;;      (another case, an 8.3 short name), and on Windows one that is no
+;;;;      entry's name at all (a device name, one of * ? " < > |): reason
+;;;;      :ALIAS. The same name on a filesystem that gives it no meaning is just
+;;;;      a missing one;
+;;;;    - PATH-ESCAPE: its PATH-ESCAPE-REASON decides. About the name (:ALIAS
+;;;;      :DEVICE :CHARACTER :TRAILING :COLON :SEPARATOR :NUL): reason :ALIAS.
+;;;;      About the place (:LINK :PARENT :ABSOLUTE :OUTSIDE: a link out of the
+;;;;      root, on Windows any link or junction), or any other: reason :ESCAPE;
 ;;;;    - missing, or neither a file nor a directory: not served, nothing
 ;;;;      signalled;
 ;;;;    - any other PATH-ERROR (permissions, I/O) propagates: it is not a 404.
 ;;;;    The layers: rule 3 stops what is hostile as text, rule 4 what the
-;;;;    configuration hides, pathlib stops links and "..", the entry-name
-;;;;    check stops names the OS folds.
-;;;;
+;;;;    configuration hides, pathlib stops links, ".." and the names Windows
+;;;;    takes for others, the entry-name check stops another case (it compares
+;;;;    the names pathlib answers with where they are those on disk, on SBCL on
+;;;;    Windows, and lists the directory elsewhere).
 ;;;; 6. A refused request (rules 3 to 5) signals STATIC-REQUEST-REFUSED (a
 ;;;;    plain CONDITION, by SIGNAL) and then is not served: the answer is NIL.
 ;;;;    A HANDLER-BIND around HANDLE can log it; unhandled, nothing happens.
@@ -379,8 +386,8 @@ SEGMENTS (rule 7). NIL when its query is not one that a URI can carry."
 
 (defun view-response (handler env name stat)
   "Rule 8 for the file NAME as its FILE-STAT STAT shows it. → a response, NIL when
-the file is gone since, :ESCAPE when a link out of the root has taken its place,
-or :CHANGED when it is no longer the file of STAT."
+the file is gone since, :ESCAPE or :ALIAS when what has taken its place is
+refused, or :CHANGED when it is no longer the file of STAT."
   (let* ((root (static-files-handler-root handler))
          (chunk-size (static-files-handler-chunk-size handler))
          (mode (static-files-handler-etag handler))
@@ -392,8 +399,8 @@ or :CHANGED when it is no longer the file of STAT."
     (labels ((reading (function &rest arguments)
                (let ((result (handler-case (apply function arguments)
                                (cl-stack-pathlib:path-not-found () nil)
-                               (cl-stack-pathlib:path-escape () :escape))))
-                 (if (member result '(nil :escape :changed))
+                               (cl-stack-pathlib:path-escape (condition) (escape-refusal condition)))))
+                 (if (member result '(nil :escape :alias :changed))
                      (return-from view-response result)
                      result)))
              (whole ()

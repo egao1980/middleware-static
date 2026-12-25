@@ -1,11 +1,11 @@
 (defsystem "middleware-static"
-  :version "0.1.0"
+  :version "0.2.0"
   :description "middleware-protocol mixin STATIC-FILES-HANDLER and Clack app STATIC-FILES-APP: a URL prefix served from a cl-stack-pathlib directory (ETag, Range, media types, policy-protocol)"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "middleware-protocol" "0.4.0")
                (:version "middleware-backend-clack" "0.2.0")
-               (:version "cl-stack-pathlib" "0.26.0")
+               (:version "cl-stack-pathlib" "0.27.0")
                (:version "mime-protocol" "0.6.1")
                (:version "policy-protocol" "0.6.1")
                (:version "logic-protocol" "0.9.0")
@@ -43,7 +43,8 @@
                (:file "conditional-test")
                (:file "handler-test")
                (:file "socket-test")
-               (:file "review-test"))
+               (:file "review-test")
+               (:file "names-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

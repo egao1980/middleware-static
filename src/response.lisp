@@ -227,12 +227,12 @@ shorter since its stat: then it is not the file the headers describe."
 
 (defun fresh-stat (root name)
   "The FILE-STAT of the file NAME as it is now, NIL when it is gone, or :ESCAPE
-when a link out of the root has taken its place."
+or :ALIAS when what has taken its place is refused."
   (handler-case
       (let ((stat (cl-stack-pathlib:stat-beneath root name)))
         (and (eq :file (cl-stack-pathlib:file-stat-kind stat)) stat))
     (cl-stack-pathlib:path-not-found () nil)
-    (cl-stack-pathlib:path-escape () :escape)))
+    (cl-stack-pathlib:path-escape (condition) (escape-refusal condition))))
 
 (defun recheck (root name stat)
   "T while the file NAME has the size and the modification time of STAT, else

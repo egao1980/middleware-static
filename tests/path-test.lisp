@@ -190,7 +190,8 @@ signalled) or :ANY (not asserted)."
   (check-path :odd path 404 :traversal :hidden t))
 
 ;;; Device names: no entry of the directory has that name. On Windows the OS
-;;; would open the device; nothing may hang or be served.
+;;; would open the device; nothing may hang or be served. There pathlib refuses
+;;; the name before any system call, elsewhere it is a name that is not there.
 
 (deftest-parametrize device-names
     ((path)
@@ -199,7 +200,7 @@ signalled) or :ANY (not asserted)."
      ("/con.txt") ("/NUL.txt") ("/aux.html") ("/COM1.js")
      ("/assets/NUL") ("/assets/con.js"))
   (dolist (kind *kinds*)
-    (check-path kind path 404 :any)))
+    (check-path kind path 404 (if (and (eq kind :local) (windows-p)) :alias nil))))
 
 ;;; Names the filesystem reaches under another spelling. A row is run when the
 ;;; local filesystem really opens ALIAS as the file (Windows: any case, 8.3
