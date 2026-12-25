@@ -6,7 +6,7 @@
   :depends-on ((:version "middleware-protocol" "0.4.0")
                (:version "middleware-backend-clack" "0.2.0")
                (:version "cl-stack-pathlib" "0.26.0")
-               (:version "mime-protocol" "0.6.0")
+               (:version "mime-protocol" "0.6.1")
                (:version "policy-protocol" "0.6.1")
                (:version "logic-protocol" "0.9.0")
                (:version "logic-backend-datalog" "0.8.1")

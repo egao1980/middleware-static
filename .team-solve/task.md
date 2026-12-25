@@ -37,7 +37,7 @@ Every body that calls `%contract-pending` signals `middleware-static 0.1.0 contr
 - `static-files-decision`, `explain-static-files`;
 - `handle :around` on `(static-files-handler clack-request)`.
 
-Internal functions and files are yours to add under `src/` (add them to the `.asd` components). Done is `middleware-static/tests` green but for the two tests listed under "Waiting on another repository", and a clean load with no warnings.
+Internal functions and files are yours to add under `src/` (add them to the `.asd` components). Done is `middleware-static/tests` green, all 584 tests, and a clean load with no warnings.
 
 ## Rules
 
@@ -53,16 +53,11 @@ Internal functions and files are yours to add under `src/` (add them to the `.as
 - **Commits.** Implementation in its own commit(s), after the contract commit; never amend the contract commit. No session ids or URLs in messages; attribution is the `Co-Authored-By:` line only. No push unless your brief says so.
 - A failed assertion prints the values it names. Keep that in mind before printing megabytes: the large-file tests compare hashes for that reason.
 
-## Waiting on another repository
+## Fixed in another repository
 
-Written to the correct behaviour; they fail until the fix is published and are not yours to make pass:
+`media-types-that-need-mime-protocol/0` (`.map` → `application/json; charset=utf-8`) and `/1` (`.otf` → `font/otf`) needed mime-protocol 0.6.1 ([mime-protocol#39](https://github.com/egao1980/mime-protocol/issues/39)), which is published and is the `.asd` floor. They pass with that version and are part of "done". No type table in this system may make them pass.
 
-| Test | Needs |
-|---|---|
-| `media-types-that-need-mime-protocol/0` (`.map` → `application/json; charset=utf-8`) | mime-protocol: a type for `.map` |
-| `media-types-that-need-mime-protocol/1` (`.otf` → `font/otf`) | mime-protocol: a type for `.otf` |
-
-No type table in this system may make them pass.
+Known defects of other libraries the specification already works around by design (do not patch them here): cl-stack-pathlib#157, http-server-protocol#107, http-protocol#116.
 
 ## Platform notes
 
