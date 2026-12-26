@@ -1,4 +1,4 @@
-;;;; middleware-static 0.2.0: a URL prefix served from a cl-stack-pathlib
+;;;; middleware-static 0.2.1: a URL prefix served from a cl-stack-pathlib
 ;;;; directory, as a middleware-protocol mixin and as a plain Clack app
 ;;;; (middleware-protocol#6). Brief: cl-stack docs/capabilities/middleware.md,
 ;;;; "Static files". This header is the specification.
@@ -111,7 +111,11 @@
 ;;;;      root, on Windows any link or junction), or any other: reason :ESCAPE;
 ;;;;    - missing, or neither a file nor a directory: not served, nothing
 ;;;;      signalled;
-;;;;    - any other PATH-ERROR (permissions, I/O) propagates: it is not a 404.
+;;;;    - any other PATH-ERROR (permissions, I/O) propagates: it is not a 404;
+;;;;    - a file whose name, once links are followed, is another one: the policy
+;;;;      of rule 4 is asked about that name too, and must permit it. Refused:
+;;;;      reason :POLICY, and the condition's STATIC-DECISION is about that
+;;;;      name; an index file is passed over (rule 7).
 ;;;;    The layers: rule 3 stops what is hostile as text, rule 4 what the
 ;;;;    configuration hides, pathlib stops links, ".." and the names Windows
 ;;;;    takes for others, the entry-name check stops another case (it compares
@@ -452,7 +456,8 @@ file that changes again is not served (NIL)."
 
 (defun answer-segments (handler request target segments)
   "Rules 5, 7 and 8 for the decoded REST SEGMENTS, which the policy permits. → a
-response, NIL (not served), or :ESCAPE or :ALIAS (refused)."
+response, NIL (not served), :ESCAPE or :ALIAS (refused), or (values :POLICY name)
+for a link to NAME, which the policy refuses."
   (multiple-value-bind (what name stat)
       (reach (static-files-handler-root handler) segments
              (static-files-handler-index handler)
@@ -460,6 +465,7 @@ response, NIL (not served), or :ESCAPE or :ALIAS (refused)."
     (ecase what
       (:file (file-response handler (clack-request-env request) name stat))
       (:redirect (redirect-response target segments))
+      (:policy (values what name))
       ((:escape :alias) what)
       (:missing nil))))
 
@@ -467,13 +473,17 @@ response, NIL (not served), or :ESCAPE or :ALIAS (refused)."
   (let ((target (handler-target handler request)))
     (when target
       (multiple-value-bind (decision segments) (decide handler request target)
-        (let ((answer (if (static-decision-allowed-p decision)
-                          (answer-segments handler request target segments)
-                          (static-decision-refusal decision))))
+        (multiple-value-bind (answer refused-name)
+            (if (static-decision-allowed-p decision)
+                (answer-segments handler request target segments)
+                (static-decision-refusal decision))
           (cond ((keywordp answer)      ; the reason of a refusal (rule 6)
                  (signal 'static-request-refused
                          :request request :path (target-raw-path target)
-                         :reason answer :decision decision)
+                         :reason answer
+                         :decision (if refused-name
+                                       (decide-name handler request refused-name)
+                                       decision))
                  nil)
                 (t answer)))))))
 
@@ -523,19 +533,20 @@ response, NIL (not served), or :ESCAPE or :ALIAS (refused)."
                     :context (if (hidden-name-p name) '((hidden)) '())))))
     (values decision (eq :permit (policy-protocol:decision-effect decision)))))
 
+(defun decide-name (handler request name)
+  "Rule 4 on NAME. → a STATIC-DECISION."
+  (multiple-value-bind (decision permitted-p) (name-decision handler request name)
+    (make-instance 'static-decision
+                   :name name :allowed-p permitted-p
+                   :refusal (if permitted-p nil :policy)
+                   :policy-decision decision)))
+
 (defun decide (handler request target)
   "Rules 3 and 4 on TARGET. → (values STATIC-DECISION decoded-rest)."
   (multiple-value-bind (segments fault) (decode-rest (target-rest target))
     (if fault
         (make-instance 'static-decision :refusal fault)
-        (let ((name (join-segments segments)))
-          (multiple-value-bind (decision permitted-p)
-              (name-decision handler request name)
-            (values (make-instance 'static-decision
-                                   :name name :allowed-p permitted-p
-                                   :refusal (if permitted-p nil :policy)
-                                   :policy-decision decision)
-                    segments))))))
+        (values (decide-name handler request (join-segments segments)) segments))))
 
 (defun static-files-decision (handler request)
   "→ a STATIC-DECISION for REQUEST, or NIL when it is not a GET / HEAD under the

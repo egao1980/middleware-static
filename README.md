@@ -66,6 +66,7 @@ cl-repo test --system middleware-static
 
 ## Changes
 
+- 0.2.1: security fix ([#5](https://github.com/egao1980/middleware-static/issues/5)). A link that stays in the root no longer serves a file that is hidden or refused by `:static-policy`: the policy must permit the target's own name too. 0.1.0 and 0.2.0 asked about the requested name only.
 - 0.2.0: needs cl-stack-pathlib 0.27.0 ([#2](https://github.com/egao1980/middleware-static/issues/2)). `path-escape-reason` decides between `:alias` and `:escape`, so an 8.3 short name stays `:alias`. New on Windows: a device name or a character no name may hold signals `static-request-refused` with `:alias` (before: 404 with nothing signalled). No directory is listed there any more. The HTTP answers are unchanged.
 - 0.1.0: first release ([middleware-protocol#6](https://github.com/egao1980/middleware-protocol/issues/6)).
 
