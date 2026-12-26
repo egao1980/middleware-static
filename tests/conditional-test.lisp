@@ -51,6 +51,7 @@
      ((string-upcase (alpha-etag)) 200)             ; entity-tags are case-sensitive
      ((format nil "\"x~A" (subseq (alpha-etag) 1)) 200)
      ("" 200)
+     ((format nil "bad, ~A" (alpha-etag)) 304)      ; a malformed member is dropped
      ("**" 200))
   (let ((reply (alpha "if-none-match" value)))
     (ok (eql status (reply-status reply)))
@@ -166,6 +167,7 @@
      ("bytes=-3" 23 25)
      ("bytes=-26" 0 25)
      ("bytes=-99" 0 25)                            ; a suffix longer than the file
+     ("bytes= 0-4 " 0 4)                             ; white space around the range
      ("bytes=007-009" 7 9))
   (let ((reply (alpha "range" range))
         (expected (utf8 (subseq +alphabet+ first (1+ last)))))
