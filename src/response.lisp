@@ -55,44 +55,13 @@ computed on the first call: only when it is compared or sent."
 
 ;;; Preconditions
 
-(defun trim-ows (string)
-  (string-trim '(#\Space #\Tab) string))
-
-(defun entity-tags (string)
-  "The entity-tags listed in STRING, quotes included and W/ dropped. The list
-ends where the syntax does."
-  (let ((tags '()) (position 0) (length (length string)))
-    (labels ((at-p (char &optional (offset 0))
-               (let ((place (+ position offset)))
-                 (and (< place length) (char= char (char string place)))))
-             (skip (characters)
-               (loop while (and (< position length)
-                                (find (char string position) characters))
-                     do (incf position))))
-      (loop
-        (skip '(#\Space #\Tab #\,))
-        (when (and (at-p #\W) (at-p #\/ 1))
-          (incf position 2))
-        (let ((end (and (at-p #\") (position #\" string :start (1+ position)))))
-          (unless end (return))
-          (push (subseq string position (1+ end)) tags)
-          (setf position (1+ end)))
-        (skip '(#\Space #\Tab))
-        (unless (at-p #\,) (return))))
-    (nreverse tags)))
-
-(defun opaque-tag (etag)
-  "ETAG without its W/."
-  (subseq etag (position #\" etag)))
-
 (defun if-none-match-p (value representation)
   "True when the If-None-Match VALUE holds the file's ETag, by weak comparison."
-  (or (string= "*" (trim-ows value))
-      (let* ((tags (entity-tags value))
-             (etag (and tags (validator representation))))
-        (and etag
-             (member (opaque-tag etag) tags :test #'string=)
-             t))))
+  (let ((tags (http-protocol:parse-entity-tags value)))
+    ;; VALIDATOR may read the file: only when there is a tag to compare
+    (or (eq tags :any)
+        (and tags
+             (http-protocol:entity-tag-match-p (validator representation) tags :weak t)))))
 
 (defun not-modified-since-p (value mtime)
   "True when VALUE is an IMF-fixdate not before MTIME."
@@ -104,40 +73,25 @@ ends where the syntax does."
 (defun if-range-p (value representation)
   "True when the If-Range VALUE is the file's validator: its strong ETag or
 exactly its Last-Modified."
-  (let ((value (trim-ows value)))
-    (if (and (plusp (length value)) (char= #\" (char value 0)))
-        (equal value (validator representation)) ; a weak one starts with W
-        (equal value (last-modified representation)))))
+  (let ((tag (http-protocol:parse-entity-tag value)))
+    (if tag
+        (and (not (http-protocol:entity-tag-weak-p tag)) ; no need to read the file
+             (http-protocol:entity-tag-match-p (validator representation) (list tag)))
+        (equal (string-trim '(#\Space #\Tab) value) (last-modified representation)))))
 
 ;;; Range
 
-(defun decimal (string)
-  "The integer STRING spells in ASCII digits only, or NIL."
-  (and (plusp (length string))
-       (every (lambda (char) (char<= #\0 char #\9)) string)
-       (parse-integer string)))
-
 (defun requested-range (value size)
   "The Range VALUE on a file of SIZE octets: (values start end), END exclusive;
-:UNSATISFIABLE; or NIL when it is to be ignored."
-  (let* ((value (trim-ows value))
-         (unit "bytes=")
-         (start (length unit))
-         (dash (position #\- value)))
-    (when (and dash (>= dash start) (string-equal unit value :end2 start))
-      (let* ((before (subseq value start dash))
-             (after (subseq value (1+ dash)))
-             (first (decimal before))
-             (last (decimal after)))
-        (cond ((and (string= before "") last)
-               (if (or (zerop last) (zerop size))
-                   :unsatisfiable
-                   (values (max 0 (- size last)) size)))
-              ((not (and first
-                         (or (string= after "") (and last (<= first last)))))
-               nil)
-              ((>= first size) :unsatisfiable)
-              (t (values first (if last (min (1+ last) size) size))))))))
+:UNSATISFIABLE; or NIL when it is to be ignored, as a list of ranges is."
+  (let ((ranges (and (not (find #\, value))
+                     (http-protocol:parse-byte-ranges value))))
+    (when ranges
+      (multiple-value-bind (first last)
+          (http-protocol:resolve-byte-range (first ranges) size)
+        (if (eq first :unsatisfiable)
+            :unsatisfiable
+            (values first (1+ last)))))))
 
 (defun negotiate (representation method headers)
   "What to answer to METHOD with the request HEADERS (a hash table of lowercase
