@@ -32,8 +32,9 @@ is no entry's own, else :ESCAPE."
 
 (defun probe (root parents name)
   "What the entry NAME of the directory PARENTS (segments, already accepted)
-is: :FILE with its FILE-STAT as second value, :DIRECTORY, :MISSING (also what
-is neither), :ESCAPE or :ALIAS."
+is: :FILE with its FILE-STAT and the name it has once links are followed as
+second and third value, :DIRECTORY, :MISSING (also what is neither), :ESCAPE or
+:ALIAS."
   (let ((relative (join-segments (append parents (list name)))))
     (handler-case
         (multiple-value-bind (stat resolved) (cl-stack-pathlib:stat-beneath root relative)
@@ -42,7 +43,7 @@ is neither), :ESCAPE or :ALIAS."
                           (entry-name-p root (join-segments parents) name)))
                  :alias)
                 (t (case (cl-stack-pathlib:file-stat-kind stat)
-                     (:file (values :file stat))
+                     (:file (values :file stat resolved))
                      (:directory :directory)
                      (t :missing)))))
       (cl-stack-pathlib:path-not-found () :missing)
@@ -60,36 +61,53 @@ is neither), :ESCAPE or :ALIAS."
 (defun walk (root segments)
   "PROBE of each of SEGMENTS in turn, from the root down. The first that is not
 a directory ends the walk: nothing is asked beneath a file."
-  (let ((what (root-kind root)) (stat nil) (parents '()))
+  (let ((what (root-kind root)) (stat nil) (resolved nil) (parents '()))
     (loop for (name . more) on segments
           while (eq what :directory)
-          do (setf (values what stat) (probe root parents name)
+          do (setf (values what stat resolved) (probe root parents name)
                    parents (append parents (list name)))
              (when (and more (eq what :file))
                (setf what :missing)))
-    (values what stat)))
+    (values what stat resolved)))
+
+(defun link-refusal (root name resolved permitted-p)
+  "Rule 5 for the file NAME that has the name RESOLVED once links are followed:
+NIL when it may be served, else why not. A target is asked about under its own
+name, spelled as its directory has it: else :ALIAS."
+  (if (string= name resolved)
+      nil
+      (let ((what (walk root (uiop:split-string resolved :separator "/"))))
+        (cond ((not (eq what :file)) what)
+              ((funcall permitted-p resolved) nil)
+              (t :policy)))))
 
 (defun find-index (root directory index permitted-p)
-  "The first name of INDEX that PERMITTED-P allows and that is a file in the
-directory DIRECTORY (segments). → (values name stat), or NIL. A name passed
-over is not a refusal of the request: nothing is signalled."
+  "The first name of INDEX that PERMITTED-P allows, also where links lead, and
+that is a file in the directory DIRECTORY (segments). → (values name stat), or
+NIL. A name passed over is not a refusal of the request: nothing is signalled."
   (dolist (file index)
     (let ((name (join-segments (append directory (list file)))))
       (when (funcall permitted-p name)
-        (multiple-value-bind (what stat) (probe root directory file)
-          (when (eq what :file)
+        (multiple-value-bind (what stat resolved) (probe root directory file)
+          (when (and (eq what :file)
+                     (null (link-refusal root name resolved permitted-p)))
             (return (values name stat))))))))
 
 (defun reach (root segments index permitted-p)
   "Rule 7 for the decoded REST SEGMENTS. → (values :FILE name stat), :REDIRECT,
-:ESCAPE, :ALIAS or :MISSING (not served)."
+(values :POLICY name) for a link to NAME that PERMITTED-P refuses, :ESCAPE,
+:ALIAS or :MISSING (not served)."
   (let* ((directory-form-p (directory-form-p segments))
          (segments (if directory-form-p (butlast segments) segments)))
-    (multiple-value-bind (what stat) (walk root segments)
+    (multiple-value-bind (what stat resolved) (walk root segments)
       (case what
         (:file (if directory-form-p
                    :missing
-                   (values :file (join-segments segments) stat)))
+                   (let* ((name (join-segments segments))
+                          (refusal (link-refusal root name resolved permitted-p)))
+                     (if refusal
+                         (values refusal resolved)
+                         (values :file name stat)))))
         (:directory
          (multiple-value-bind (name stat) (find-index root segments index permitted-p)
            (cond ((null name) :missing)

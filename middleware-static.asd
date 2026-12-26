@@ -1,5 +1,5 @@
 (defsystem "middleware-static"
-  :version "0.2.0"
+  :version "0.2.1"
   :description "middleware-protocol mixin STATIC-FILES-HANDLER and Clack app STATIC-FILES-APP: a URL prefix served from a cl-stack-pathlib directory (ETag, Range, media types, policy-protocol)"
   :author "Nikolai Matiushev"
   :license "MIT"

@@ -294,6 +294,48 @@ signalled) or :ANY (not asserted)."
             (ok (not (leak-p reply)))
             (ok (equal '(:escape) (reply-refusals reply))))))))
 
+(deftest a-link-does-not-serve-what-the-policy-refuses
+  ;; middleware-static#5: the policy is asked about the target's name too
+  (if (windows-p)
+      (skip "any link is refused on Windows")
+      (with-local-tree (root)
+        (flet ((link (name target)
+                 (pl:create-symlink (pl:join root name) (pl:path target))))
+          (link "envlink" ".env")
+          (link "gitlink" ".git")
+          (link "manual" "docs")
+          (link "manual.txt" "docs/readme.txt")
+          (link "greeting.txt" "hello.txt")
+          (link "static" "assets")
+          (link "shown" "my dir")
+          (link "docs/index.html" ".env"))
+        (let ((static (app root :policy (policy:make-policy
+                                         :name "no-docs"
+                                         :rules '((forbid :id "docs" :resource "docs/*")
+                                                  (forbid :id "assets" :resource "assets/*"))))))
+          (dolist (path '("/envlink" "/gitlink/config" "/manual/readme.txt" "/manual.txt"
+                          "/static/app.js"))
+            (let ((reply (request static path)))
+              (testing path
+                (ok (eql 404 (reply-status reply)))
+                (ok (not (leak-p reply)))
+                (ok (null (header reply :etag)))
+                (ok (equal '(:policy) (reply-refusals reply))))))
+          (testing "an index file reached through a link is passed over"
+            (dolist (path '("/static/" "/static"))
+              (let ((reply (request static path)))
+                (ok (eql 404 (reply-status reply)))
+                (ok (null (header reply :location))))))
+          (testing "a link to what the policy permits is served"
+            (ok (equal "hello, static world" (body-string (request static "/greeting.txt"))))
+            (ok (eql 200 (reply-status (request static "/shown/"))))))
+        (testing "an index file that is a link to a hidden file"
+          (let ((reply (request (app root) "/docs/")))
+            (ok (eql 404 (reply-status reply)))
+            (ok (not (leak-p reply)))))
+        (testing "with :HIDDEN the link to a hidden file is served"
+          (ok (eql 200 (reply-status (request (app root :hidden t) "/envlink"))))))))
+
 ;;; The prefix is matched by segment, and the root by directory.
 
 (deftest-parametrize prefix
